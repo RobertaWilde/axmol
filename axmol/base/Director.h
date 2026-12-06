@@ -17,6 +17,10 @@ SPDX-License-Identifier: MIT
 #include <stack>
 #include <thread>
 #include <chrono>
+#include <atomic>
+#include <cstdint>
+#include <mutex>
+#include <vector>
 
 #include "axmol/platform/PlatformMacros.h"
 #include "axmol/base/Object.h"
@@ -56,6 +60,62 @@ class ApplicationCore;
 class PoolManager;
 
 /**
+ * @brief Lifecycle state stored for every scene participating in a switch.
+ */
+enum class SceneLifecycleState : uint8_t
+{
+    Unregistered = 0,
+    Active,
+    TransitionIn,
+    TransitionOut,
+    Paused,
+    Inactive
+};
+
+/**
+ * @brief State of the Director scene-switch transaction.
+ */
+enum class SceneTransitionPhase : uint8_t
+{
+    Idle = 0,
+    Pending,
+    Animating,
+    Committing,
+    RollingBack
+};
+
+/**
+ * @brief One row of the scene/lifecycle/timer/input table.
+ */
+struct SceneLifecycleRecord
+{
+    Scene* scene{nullptr};
+    SceneLifecycleState lifecycle{SceneLifecycleState::Unregistered};
+    bool timersPaused{false};
+    bool inputEnabled{true};
+    double timerElapsed{0.0};
+    double timerDuration{0.0};
+    uint64_t transitionId{0};
+};
+
+/**
+ * @brief In-memory save point for the complete scene-switch state.
+ *
+ * The save state is intended for rollback and diagnostics. Scene pointers are non-owning and remain valid only while
+ * the corresponding rows are retained by the Director scene stack or the active transaction.
+ */
+struct SceneTransitionSaveState
+{
+    SceneTransitionPhase phase{SceneTransitionPhase::Idle};
+    uint64_t transitionId{0};
+    Scene* sourceScene{nullptr};
+    Scene* targetScene{nullptr};
+    bool inputDispatchEnabled{true};
+    bool inputDisabledByTransition{false};
+    std::vector<SceneLifecycleRecord> table;
+};
+
+/**
  @brief Class that creates and handles the main Window and manages how
  and when to execute the Scenes.
 
@@ -70,6 +130,7 @@ class PoolManager;
 class AX_DLL Director
 {
     using FrameTaskQueue = moodycamel::ConcurrentQueue<std::function<void()>>;
+    using SceneLifecycleTable = std::vector<SceneLifecycleRecord>;
 
 public:
     /** Director will trigger an event before set next scene. */
@@ -121,10 +182,21 @@ public:
     };
 
     /**
+     * @brief Optional guard invoked before a scene switch is committed to the scene stack.
+     *
+     * Returning false rejects the switch and leaves the currently running scene active. The optional reason is
+     * exposed through getLastSceneTransitionFailureReason().
+     */
+    using SceneTransitionValidator = std::function<bool(Scene* scene, std::string* reason)>;
+
+    /**
      * Returns a shared instance of the director.
      */
     static Director* getInstance();
     static void destroyInstance();
+
+    /** @brief Removes a destroyed scene from the lifecycle table. */
+    static void notifySceneDestroyed(Scene* scene);
 
     /**
      */
@@ -271,6 +343,7 @@ public:
      * It will call pushScene: and then it will call activate
      */
     void runWithScene(Scene* scene);
+    bool tryRunWithScene(Scene* scene);
 
     /**
      * Suspends the execution of the running scene, pushing it on the stack of suspended scenes.
@@ -279,6 +352,7 @@ public:
      * ONLY call it if there is a running scene.
      */
     void pushScene(Scene* scene);
+    bool tryPushScene(Scene* scene);
 
     /**
      * Pops out a scene from the stack.
@@ -287,6 +361,7 @@ public:
      * ONLY call it if there is a running scene.
      */
     void popScene();
+    bool tryPopScene();
 
     /**
      * Pops out all scenes from the stack until the root scene in the queue.
@@ -294,6 +369,7 @@ public:
      * Internally it will call `popToSceneStackLevel(1)`.
      */
     void popToRootScene();
+    bool tryPopToRootScene();
 
     /** Pops out all scenes from the stack until it reaches `level`.
      If level is 0, it will end the director.
@@ -301,11 +377,82 @@ public:
      If level is <= than the current stack level, it won't do anything.
      */
     void popToSceneStackLevel(int level);
+    bool tryPopToSceneStackLevel(int level);
 
     /** Replaces the running scene with a new one. The running scene is terminated.
      * ONLY call it if there is a running scene.
      */
     void replaceScene(Scene* scene);
+
+    /**
+     * @brief Attempts to replace the running scene and reports whether the switch was accepted.
+     *
+     * A false result means the running scene and its timers/input state were left unchanged, or an in-flight
+     * TransitionScene was rolled back to its source scene.
+     */
+    bool tryReplaceScene(Scene* scene);
+
+    /**
+     * @brief Returns true while a scene switch is pending, animating, committing, or rolling back.
+     */
+    bool isSceneTransitionInProgress() const { return _sceneTransitionPhase != SceneTransitionPhase::Idle; }
+
+    /** @brief Returns the current phase of the scene-switch state machine. */
+    SceneTransitionPhase getSceneTransitionPhase() const { return _sceneTransitionPhase; }
+
+    /**
+     * @brief Returns the scene/lifecycle/timer/input switch table.
+     *
+     * Rows are updated synchronously with every accepted switch request, pause/resume action, rollback, and commit.
+     */
+    const SceneLifecycleTable& getSceneTransitionTable() const { return _sceneLifecycleTable; }
+    const SceneLifecycleTable& getSceneLifecycleTable() const { return _sceneLifecycleTable; }
+
+    /** @brief Looks up one scene row, returning an Unregistered row when absent. */
+    SceneLifecycleRecord getSceneLifecycleRecord(Scene* scene) const;
+
+    /** @brief Returns the lifecycle state of a scene. */
+    SceneLifecycleState getSceneLifecycleState(Scene* scene) const;
+
+    /** @brief Returns whether the scene's timers, actions, and listeners are paused by the switch machine. */
+    bool isSceneTimerPaused(Scene* scene) const;
+
+    /** @brief Returns whether the scene accepts input according to the switch table. */
+    bool isSceneInputEnabled(Scene* scene) const;
+
+    /** @brief Returns whether event dispatch is currently enabled. */
+    bool isInputEnabled() const;
+
+    /**
+     * @brief Captures the complete transition state, including the lifecycle table and input switch.
+     *
+     * Capturing does not allocate persistent resources and is suitable for rollback or diagnostics.
+     */
+    SceneTransitionSaveState saveSceneTransitionState() const;
+    SceneTransitionSaveState captureSceneTransitionState() const { return saveSceneTransitionState(); }
+
+    /**
+     * @brief Restores lifecycle, timer, and input flags from a save state.
+     *
+     * Restoration is rejected while a switch is active. Pointer rows whose scene is no longer registered are ignored.
+     */
+    bool restoreSceneTransitionState(const SceneTransitionSaveState& state);
+
+    /** @brief Installs or clears the pre-commit scene-switch validator. */
+    void setSceneTransitionValidator(SceneTransitionValidator validator);
+
+    /** @brief Cancels any active switch and clears all lifecycle rows. */
+    void clearSceneTransitionState();
+
+    /** @brief Returns the reason supplied by the most recent rejected switch. */
+    const std::string& getLastSceneTransitionFailureReason() const { return _lastSceneTransitionFailureReason; }
+
+    /**
+     * @brief Cancels a pending switch or an in-flight TransitionScene and rolls back to its source scene.
+     *
+     * @return true when a switch was rolled back, false when no switch was active.
+     */
+    bool cancelSceneTransition();
 
     /** Removes the previous scene from the stack if it exists, and returns it
      * If there are less than 2 scenes in the stack, or if there is a
@@ -543,6 +690,35 @@ public:
     bool isActive() const { return _active; }
 
 protected:
+    enum class SceneSwitchKind : uint8_t
+    {
+        None = 0,
+        Run,
+        Push,
+        Replace,
+        Pop,
+        PopToLevel,
+        FinishTransition
+    };
+
+    SceneLifecycleRecord* findSceneLifecycleRecord(Scene* scene);
+    const SceneLifecycleRecord* findSceneLifecycleRecord(Scene* scene) const;
+    SceneLifecycleRecord& upsertSceneLifecycleRecord(Scene* scene);
+    void removeSceneLifecycleRecord(Scene* scene);
+
+    void setSceneTimersPaused(Node* node, bool paused);
+    void setSceneInputEnabled(Scene* scene, bool enabled);
+    void setInputDispatchEnabled(bool enabled);
+
+    bool beginSceneSwitch(SceneSwitchKind kind, Scene* source, Scene* target);
+    bool finishPendingSceneSwitch();
+    bool finishTransitionSceneSwitch();
+    void resetSceneSwitchTransaction();
+    void clearSceneSwitchTransaction();
+    bool rollbackSceneSwitch(std::string reason);
+    bool rollbackActiveTransition(std::string reason);
+    void restoreSceneSwitchSavePoint();
+
     static void performFrameTasks(FrameTaskQueue& frameTasks);
 
     void performFrameBoundaryTasks();
@@ -560,10 +736,10 @@ protected:
     virtual void setAnimationInterval(float interval, SetIntervalReason reason);
 
     void cleanupDirector();
-    bool _cleanupDirectorInNextLoop = false;  // this flag will be set to true in end()
+    std::atomic<bool> _cleanupDirectorInNextLoop{false};
 
     void restartDirector();
-    bool _restartDirectorInNextLoop = false;  // this flag will be set to true in restart()
+    std::atomic<bool> _restartDirectorInNextLoop{false};
 
     void setNextScene();
 
@@ -664,6 +840,23 @@ protected:
 
     /* scheduled scenes */
     Vector<Scene*> _scenesStack;
+
+    mutable std::recursive_mutex _sceneTransitionMutex;
+    SceneTransitionPhase _sceneTransitionPhase{SceneTransitionPhase::Idle};
+    SceneSwitchKind _sceneSwitchKind{SceneSwitchKind::None};
+    SceneLifecycleTable _sceneLifecycleTable;
+    SceneLifecycleTable _sceneSwitchSaveTable;
+    Vector<Scene*> _sceneStackBeforeSwitch;
+    SceneTransitionValidator _sceneTransitionValidator;
+    std::string _lastSceneTransitionFailureReason;
+    uint64_t _nextSceneTransitionId{1};
+    uint64_t _activeSceneTransitionId{0};
+    Scene* _sceneSwitchSource{nullptr};
+    Scene* _sceneSwitchTarget{nullptr};
+    Scene* _sceneSwitchFinalTarget{nullptr};
+    Scene* _sceneSwitchPreviousNext{nullptr};
+    bool _inputWasEnabledBeforeSwitch{true};
+    bool _sendCleanupBeforeSwitch{false};
 
     /* last time the main loop was updated */
     std::chrono::steady_clock::time_point _lastUpdate;

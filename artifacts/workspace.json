@@ -1,0 +1,17 @@
+{
+  "root": "/home/dev/feedback/uid72097",
+  "B": "/home/dev/feedback/uid72097",
+  "sha": "2598c1188531f2a86f2f3b43594e16a235d454fa",
+  "wslDistro": "Ubuntu-26.04",
+  "source": {
+    "owner": "axmolengine",
+    "repo": "axmol",
+    "sha": "2598c1188531f2a86f2f3b43594e16a235d454fa"
+  },
+  "fork": {
+    "owner": "RobertaWilde",
+    "repo": "axmol",
+    "cloneUrl": "https://github.com/RobertaWilde/axmol.git"
+  },
+  "at": "2026-12-06T17:13:12.482Z"
+}

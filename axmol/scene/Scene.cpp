@@ -58,6 +58,8 @@ Scene::Scene()
 
 Scene::~Scene()
 {
+    Director::notifySceneDestroyed(this);
+
     AX_SAFE_RELEASE(_debugCamera);
 
 #if defined(AX_ENABLE_PHYSICS_3D)

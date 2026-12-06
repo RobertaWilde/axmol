@@ -32,6 +32,7 @@ public:
 
     void clearRunningSceneForTest()
     {
+        clearSceneTransitionState();
         if (_runningScene)
         {
             _runningScene->onExit();

@@ -15,7 +15,9 @@ SPDX-License-Identifier: MIT
 #include "axmol/base/Director.h"
 
 // standard includes
+#include <algorithm>
 #include <string>
+#include <utility>
 
 #include "axmol/2d/SpriteFrameCache.h"
 #include "axmol/platform/FileUtils.h"
@@ -25,6 +27,7 @@ SPDX-License-Identifier: MIT
 #include "axmol/2d/FontAtlasCache.h"
 #include "axmol/2d/AnimationCache.h"
 #include "axmol/2d/Transition.h"
+#include "axmol/2d/ProtectedNode.h"
 #include "axmol/2d/FontFreeType.h"
 #include "axmol/2d/Label.h"
 #include "axmol/2d/LabelAtlas.h"
@@ -69,6 +72,29 @@ SPDX-License-Identifier: MIT
 namespace ax
 {
 #define kDefaultFPS 60  // 60 frames per second
+
+namespace
+{
+void setNodeTreePaused(Node* node, bool paused)
+{
+    if (!node)
+        return;
+
+    if (paused)
+        node->pause();
+    else
+        node->resume();
+
+    for (auto* child : node->getChildren())
+        setNodeTreePaused(child, paused);
+
+    if (auto* protectedNode = dynamic_cast<ProtectedNode*>(node))
+    {
+        for (auto* child : protectedNode->getProtectedChildren())
+            setNodeTreePaused(child, paused);
+    }
+}
+}  // namespace
 
 std::string_view Director::EVENT_BEFORE_SET_NEXT_SCENE = "director_before_set_next_scene"sv;
 std::string_view Director::EVENT_AFTER_SET_NEXT_SCENE  = "director_after_set_next_scene"sv;
@@ -122,6 +148,16 @@ void Director::destroyInstance()
 
 Director::Director() {}
 
+void Director::notifySceneDestroyed(Scene* scene)
+{
+    if (!scene || !s_SharedDirector)
+        return;
+
+    auto* director = s_SharedDirector;
+    std::lock_guard<std::recursive_mutex> lock(director->_sceneTransitionMutex);
+    director->removeSceneLifecycleRecord(scene);
+}
+
 bool Director::init()
 {
 
@@ -130,6 +166,8 @@ bool Director::init()
     setDefaultValues();
 
     _scenesStack.reserve(15);
+    _sceneLifecycleTable.reserve(16);
+    _sceneStackBeforeSwitch.reserve(15);
 
     // FPS
     _lastUpdate = std::chrono::steady_clock::now();
@@ -191,6 +229,9 @@ bool Director::init()
 Director::~Director()
 {
     AXLOGD("deallocing Director: {}", fmt::ptr(this));
+
+    clearSceneSwitchTransaction();
+    _sceneLifecycleTable.clear();
 
 #if AX_ENABLE_CONTEXT_LOSS_RECOVERY
     _eventDispatcher->removeEventListener(_rendererRecreatedListener);
@@ -534,46 +575,597 @@ Rect Director::getSafeAreaRect() const
     }
 }
 
+SceneLifecycleRecord* Director::findSceneLifecycleRecord(Scene* scene)
+{
+    auto it = std::find_if(_sceneLifecycleTable.begin(), _sceneLifecycleTable.end(),
+                           [scene](const SceneLifecycleRecord& record) { return record.scene == scene; });
+    return it != _sceneLifecycleTable.end() ? &*it : nullptr;
+}
+
+const SceneLifecycleRecord* Director::findSceneLifecycleRecord(Scene* scene) const
+{
+    auto it = std::find_if(_sceneLifecycleTable.begin(), _sceneLifecycleTable.end(),
+                           [scene](const SceneLifecycleRecord& record) { return record.scene == scene; });
+    return it != _sceneLifecycleTable.end() ? &*it : nullptr;
+}
+
+SceneLifecycleRecord& Director::upsertSceneLifecycleRecord(Scene* scene)
+{
+    AXASSERT(scene != nullptr, "scene must not be null");
+    if (auto* record = findSceneLifecycleRecord(scene))
+        return *record;
+
+    SceneLifecycleRecord record;
+    record.scene = scene;
+    _sceneLifecycleTable.emplace_back(record);
+    return _sceneLifecycleTable.back();
+}
+
+void Director::removeSceneLifecycleRecord(Scene* scene)
+{
+    _sceneLifecycleTable.erase(std::remove_if(_sceneLifecycleTable.begin(), _sceneLifecycleTable.end(),
+                                              [scene](const SceneLifecycleRecord& record) {
+                                                  return record.scene == scene;
+                                              }),
+                               _sceneLifecycleTable.end());
+
+    if (_sceneSwitchSource == scene)
+        _sceneSwitchSource = nullptr;
+    if (_sceneSwitchTarget == scene)
+        _sceneSwitchTarget = nullptr;
+    if (_sceneSwitchFinalTarget == scene)
+        _sceneSwitchFinalTarget = nullptr;
+    if (_sceneSwitchPreviousNext == scene)
+        _sceneSwitchPreviousNext = nullptr;
+}
+
+void Director::setSceneTimersPaused(Node* node, bool paused)
+{
+    setNodeTreePaused(node, paused);
+}
+
+void Director::setSceneInputEnabled(Scene* scene, bool enabled)
+{
+    if (auto* record = findSceneLifecycleRecord(scene))
+        record->inputEnabled = enabled;
+}
+
+void Director::setInputDispatchEnabled(bool enabled)
+{
+    if (_eventDispatcher)
+        _eventDispatcher->setEnabled(enabled);
+}
+
+SceneLifecycleRecord Director::getSceneLifecycleRecord(Scene* scene) const
+{
+    std::lock_guard<std::recursive_mutex> lock(_sceneTransitionMutex);
+    if (const auto* record = findSceneLifecycleRecord(scene))
+        return *record;
+    return {};
+}
+
+SceneLifecycleState Director::getSceneLifecycleState(Scene* scene) const
+{
+    return getSceneLifecycleRecord(scene).lifecycle;
+}
+
+bool Director::isSceneTimerPaused(Scene* scene) const
+{
+    return getSceneLifecycleRecord(scene).timersPaused;
+}
+
+bool Director::isSceneInputEnabled(Scene* scene) const
+{
+    return getSceneLifecycleRecord(scene).inputEnabled;
+}
+
+bool Director::isInputEnabled() const
+{
+    return _eventDispatcher && _eventDispatcher->isEnabled();
+}
+
+SceneTransitionSaveState Director::saveSceneTransitionState() const
+{
+    std::lock_guard<std::recursive_mutex> lock(_sceneTransitionMutex);
+
+    SceneTransitionSaveState state;
+    state.phase                     = _sceneTransitionPhase;
+    state.transitionId              = _activeSceneTransitionId;
+    state.sourceScene               = _sceneSwitchSource;
+    state.targetScene               = _sceneSwitchFinalTarget ? _sceneSwitchFinalTarget : _sceneSwitchTarget;
+    state.inputDispatchEnabled      = isInputEnabled();
+    state.inputDisabledByTransition = _sceneTransitionPhase != SceneTransitionPhase::Idle;
+    state.table                     = _sceneLifecycleTable;
+    return state;
+}
+
+bool Director::restoreSceneTransitionState(const SceneTransitionSaveState& state)
+{
+    std::lock_guard<std::recursive_mutex> lock(_sceneTransitionMutex);
+    if (_sceneTransitionPhase != SceneTransitionPhase::Idle || state.phase != SceneTransitionPhase::Idle)
+        return false;
+
+    for (auto& record : _sceneLifecycleTable)
+    {
+        auto it = std::find_if(state.table.begin(), state.table.end(),
+                               [scene = record.scene](const SceneLifecycleRecord& saved) {
+                                   return saved.scene == scene;
+                               });
+        if (it == state.table.end())
+            continue;
+
+        const auto wasPaused = record.timersPaused;
+        record              = *it;
+        if (record.timersPaused != wasPaused)
+            setSceneTimersPaused(record.scene, record.timersPaused);
+    }
+
+    setInputDispatchEnabled(state.inputDispatchEnabled);
+    return true;
+}
+
+void Director::setSceneTransitionValidator(SceneTransitionValidator validator)
+{
+    std::lock_guard<std::recursive_mutex> lock(_sceneTransitionMutex);
+    _sceneTransitionValidator = std::move(validator);
+}
+
+void Director::clearSceneTransitionState()
+{
+    std::lock_guard<std::recursive_mutex> lock(_sceneTransitionMutex);
+    if (_sceneTransitionPhase == SceneTransitionPhase::Pending ||
+        _sceneTransitionPhase == SceneTransitionPhase::Animating)
+    {
+        cancelSceneTransition();
+    }
+    clearSceneSwitchTransaction();
+    _sceneLifecycleTable.clear();
+    _lastSceneTransitionFailureReason.clear();
+    _sceneTransitionValidator = nullptr;
+}
+
+bool Director::beginSceneSwitch(SceneSwitchKind kind, Scene* source, Scene* target)
+{
+    std::lock_guard<std::recursive_mutex> lock(_sceneTransitionMutex);
+
+    _lastSceneTransitionFailureReason.clear();
+
+    if (!target)
+    {
+        _lastSceneTransitionFailureReason = "target scene is null";
+        return false;
+    }
+
+    if (_axmol_thread_id != std::thread::id{} && std::this_thread::get_id() != _axmol_thread_id)
+    {
+        _lastSceneTransitionFailureReason = "scene switches must run on the Axmol thread";
+        return false;
+    }
+
+    if (_sceneTransitionPhase != SceneTransitionPhase::Idle)
+    {
+        _lastSceneTransitionFailureReason = "another scene switch is already in progress";
+        return false;
+    }
+
+    if (target == _runningScene || target == _nextScene || target == source)
+    {
+        _lastSceneTransitionFailureReason = "target scene is already active or pending";
+        return false;
+    }
+
+    if (_sceneTransitionValidator)
+    {
+        std::string reason;
+        if (!_sceneTransitionValidator(target, &reason))
+        {
+            _lastSceneTransitionFailureReason =
+                reason.empty() ? "scene switch rejected by validator" : std::move(reason);
+            return false;
+        }
+    }
+
+    _sceneStackBeforeSwitch = _scenesStack;
+    _sceneSwitchSaveTable   = _sceneLifecycleTable;
+    _sceneSwitchSource      = source;
+    _sceneSwitchTarget      = target;
+    _sceneSwitchPreviousNext = _nextScene;
+    _inputWasEnabledBeforeSwitch = isInputEnabled();
+    _sendCleanupBeforeSwitch     = _sendCleanupToScene;
+    _activeSceneTransitionId     = _nextSceneTransitionId++;
+    _sceneSwitchKind             = kind;
+    _sceneTransitionPhase        = SceneTransitionPhase::Pending;
+
+    AX_SAFE_RETAIN(_sceneSwitchSource);
+    AX_SAFE_RETAIN(_sceneSwitchTarget);
+    AX_SAFE_RETAIN(_sceneSwitchPreviousNext);
+
+    if (source)
+    {
+        auto& sourceRecord            = upsertSceneLifecycleRecord(source);
+        sourceRecord.lifecycle        = kind == SceneSwitchKind::Push ? SceneLifecycleState::Paused
+                                                                      : SceneLifecycleState::TransitionOut;
+        sourceRecord.timersPaused     = true;
+        sourceRecord.inputEnabled     = false;
+        sourceRecord.transitionId     = _activeSceneTransitionId;
+        setSceneTimersPaused(source, true);
+    }
+
+    auto& targetRecord        = upsertSceneLifecycleRecord(target);
+    targetRecord.lifecycle    = SceneLifecycleState::TransitionIn;
+    targetRecord.timersPaused = false;
+    targetRecord.inputEnabled = source ? false : isInputEnabled();
+    targetRecord.transitionId = _activeSceneTransitionId;
+
+    if (source)
+        setInputDispatchEnabled(false);
+
+    return true;
+}
+
+void Director::restoreSceneSwitchSavePoint()
+{
+    auto* source = _sceneSwitchSource;
+
+    _sceneLifecycleTable = _sceneSwitchSaveTable;
+    _scenesStack         = _sceneStackBeforeSwitch;
+    _runningScene        = source;
+    _nextScene           = _sceneSwitchPreviousNext;
+    _sendCleanupToScene  = _sendCleanupBeforeSwitch;
+
+    if (source)
+    {
+        if (auto* record = findSceneLifecycleRecord(source))
+            record->transitionId = 0;
+        setSceneTimersPaused(source, false);
+        setSceneInputEnabled(source, true);
+    }
+
+    setInputDispatchEnabled(_inputWasEnabledBeforeSwitch);
+    clearSceneSwitchTransaction();
+}
+
+bool Director::rollbackSceneSwitch(std::string reason)
+{
+    std::lock_guard<std::recursive_mutex> lock(_sceneTransitionMutex);
+    if (_sceneTransitionPhase != SceneTransitionPhase::Pending &&
+        _sceneTransitionPhase != SceneTransitionPhase::Committing)
+        return false;
+
+    _sceneTransitionPhase = SceneTransitionPhase::RollingBack;
+    _lastSceneTransitionFailureReason =
+        reason.empty() ? "scene switch rolled back" : std::move(reason);
+    restoreSceneSwitchSavePoint();
+    _sceneTransitionPhase = SceneTransitionPhase::Idle;
+    return true;
+}
+
+bool Director::rollbackActiveTransition(std::string reason)
+{
+    std::lock_guard<std::recursive_mutex> lock(_sceneTransitionMutex);
+    if (_sceneTransitionPhase != SceneTransitionPhase::Animating)
+        return false;
+
+    _sceneTransitionPhase = SceneTransitionPhase::RollingBack;
+    _lastSceneTransitionFailureReason =
+        reason.empty() ? "scene transition rolled back" : std::move(reason);
+
+    auto* transition = dynamic_cast<TransitionScene*>(_runningScene);
+    Scene* target    = transition ? transition->getInScene() : _sceneSwitchFinalTarget;
+
+    if (target && target->isRunning())
+    {
+        target->onExitTransitionDidStart();
+        target->onExit();
+        target->cleanup();
+    }
+
+    if (transition)
+    {
+        transition->stopAllActions();
+        transition->unscheduleAllCallbacks();
+        static_cast<Node*>(transition)->Node::onExit();
+    }
+
+    _runningScene = nullptr;
+    restoreSceneSwitchSavePoint();
+    _sceneTransitionPhase = SceneTransitionPhase::Idle;
+    return true;
+}
+
+bool Director::cancelSceneTransition()
+{
+    std::lock_guard<std::recursive_mutex> lock(_sceneTransitionMutex);
+    if (_sceneTransitionPhase == SceneTransitionPhase::Pending)
+        return rollbackSceneSwitch("scene switch cancelled");
+    if (_sceneTransitionPhase == SceneTransitionPhase::Animating)
+        return rollbackActiveTransition("scene transition cancelled");
+    return false;
+}
+
+void Director::clearSceneSwitchTransaction()
+{
+    AX_SAFE_RELEASE_NULL(_sceneSwitchSource);
+    AX_SAFE_RELEASE_NULL(_sceneSwitchTarget);
+    AX_SAFE_RELEASE_NULL(_sceneSwitchFinalTarget);
+    AX_SAFE_RELEASE_NULL(_sceneSwitchPreviousNext);
+
+    _sceneStackBeforeSwitch.clear();
+    _sceneSwitchSaveTable.clear();
+    _sceneSwitchKind      = SceneSwitchKind::None;
+    _activeSceneTransitionId = 0;
+    _sceneTransitionPhase = SceneTransitionPhase::Idle;
+}
+
+bool Director::finishPendingSceneSwitch()
+{
+    _eventDispatcher->dispatchEvent(_beforeSetNextScene);
+
+    auto* outgoing = _runningScene;
+    auto* incoming = _nextScene;
+    if (!incoming)
+    {
+        rollbackSceneSwitch("next scene disappeared before commit");
+        return false;
+    }
+
+    _sceneTransitionPhase = SceneTransitionPhase::Committing;
+    _runningScene         = incoming;
+    _nextScene            = nullptr;
+
+    const bool outgoingIsTransition = dynamic_cast<TransitionScene*>(outgoing) != nullptr;
+    const bool incomingIsTransition = dynamic_cast<TransitionScene*>(incoming) != nullptr;
+
+    if (incomingIsTransition)
+    {
+        if (outgoing)
+            outgoing->release();
+
+        _runningScene->retain();
+        _runningScene->onEnter();
+
+        auto* transition = static_cast<TransitionScene*>(_runningScene);
+        auto* finalScene = transition->getInScene();
+        _sceneSwitchFinalTarget = finalScene;
+        AX_SAFE_RETAIN(_sceneSwitchFinalTarget);
+
+        if (outgoing)
+        {
+            if (auto* record = findSceneLifecycleRecord(outgoing))
+            {
+                record->lifecycle    = SceneLifecycleState::TransitionOut;
+                record->timersPaused = true;
+                record->inputEnabled = false;
+            }
+        }
+
+        if (auto* record = findSceneLifecycleRecord(incoming))
+        {
+            record->lifecycle      = SceneLifecycleState::Active;
+            record->timersPaused   = false;
+            record->inputEnabled   = false;
+            record->timerDuration  = transition->getDuration();
+            record->timerElapsed   = 0.0;
+        }
+
+        if (finalScene)
+        {
+            auto& finalRecord          = upsertSceneLifecycleRecord(finalScene);
+            finalRecord.lifecycle      = SceneLifecycleState::TransitionIn;
+            finalRecord.timersPaused   = false;
+            finalRecord.inputEnabled   = false;
+            finalRecord.timerDuration  = transition->getDuration();
+            finalRecord.transitionId   = _activeSceneTransitionId;
+        }
+
+        setInputDispatchEnabled(false);
+        _sceneTransitionPhase = SceneTransitionPhase::Animating;
+        _sceneSwitchKind      = SceneSwitchKind::Replace;
+    }
+    else
+    {
+        if (outgoing)
+        {
+            outgoing->onExitTransitionDidStart();
+            outgoing->onExit();
+            if (_sendCleanupToScene)
+                outgoing->cleanup();
+            outgoing->release();
+        }
+
+        if (_runningScene)
+        {
+            _runningScene->retain();
+            if (!outgoingIsTransition)
+            {
+                _runningScene->onEnter();
+                _runningScene->onEnterTransitionDidFinish();
+            }
+        }
+
+        if (outgoing)
+        {
+            if (auto* record = findSceneLifecycleRecord(outgoing))
+            {
+                record->lifecycle    = SceneLifecycleState::Inactive;
+                record->timersPaused = true;
+                record->inputEnabled = false;
+            }
+        }
+
+        if (incoming)
+        {
+            if (auto* record = findSceneLifecycleRecord(incoming))
+            {
+                record->lifecycle      = SceneLifecycleState::Active;
+                record->timersPaused   = false;
+                record->inputEnabled   = _inputWasEnabledBeforeSwitch;
+                record->transitionId   = 0;
+                record->timerElapsed   = 0.0;
+                record->timerDuration  = 0.0;
+            }
+        }
+
+        setInputDispatchEnabled(_inputWasEnabledBeforeSwitch);
+        clearSceneSwitchTransaction();
+    }
+
+    _eventDispatcher->dispatchEvent(_afterSetNextScene);
+    return true;
+}
+
+bool Director::finishTransitionSceneSwitch()
+{
+    _eventDispatcher->dispatchEvent(_beforeSetNextScene);
+
+    auto* outgoing = _runningScene;
+    auto* incoming = _nextScene;
+    if (!incoming)
+    {
+        rollbackActiveTransition("transition target disappeared before commit");
+        return false;
+    }
+
+    _sceneTransitionPhase = SceneTransitionPhase::Committing;
+    _runningScene         = incoming;
+    _nextScene            = nullptr;
+
+    incoming->retain();
+
+    if (outgoing)
+    {
+        outgoing->onExit();
+        outgoing->cleanup();
+        outgoing->release();
+    }
+
+    for (auto& record : _sceneLifecycleTable)
+    {
+        if (record.scene == outgoing)
+        {
+            record.lifecycle    = SceneLifecycleState::Inactive;
+            record.timersPaused = true;
+            record.inputEnabled = false;
+        }
+        else if (record.scene == _sceneSwitchSource)
+        {
+            record.lifecycle    = SceneLifecycleState::Inactive;
+            record.timersPaused = true;
+            record.inputEnabled = false;
+        }
+    }
+
+    if (auto* record = findSceneLifecycleRecord(incoming))
+    {
+        record->lifecycle     = SceneLifecycleState::Active;
+        record->timersPaused  = false;
+        record->inputEnabled  = _inputWasEnabledBeforeSwitch;
+        record->transitionId  = 0;
+        record->timerElapsed  = record->timerDuration;
+    }
+
+    setInputDispatchEnabled(_inputWasEnabledBeforeSwitch);
+    clearSceneSwitchTransaction();
+    _eventDispatcher->dispatchEvent(_afterSetNextScene);
+    return true;
+}
+
 // scene management
 
 void Director::runWithScene(Scene* scene)
 {
-    AXASSERT(scene != nullptr,
-             "This command can only be used to start the Director. There is already a scene present.");
-    AXASSERT(_runningScene == nullptr, "_runningScene should be null");
+    (void)tryRunWithScene(scene);
+}
 
-    pushScene(scene);
+bool Director::tryRunWithScene(Scene* scene)
+{
+    std::lock_guard<std::recursive_mutex> lock(_sceneTransitionMutex);
+    if (!scene || _runningScene)
+    {
+        _lastSceneTransitionFailureReason =
+            !scene ? "scene is null" : "a running scene already exists";
+        return false;
+    }
+
+    if (!tryPushScene(scene))
+        return false;
     activate();
+    return true;
 }
 
 void Director::replaceScene(Scene* scene)
 {
-    // AXASSERT(_runningScene, "Use runWithScene: instead to start the director");
-    AXASSERT(scene != nullptr, "the scene should not be null");
+    (void)tryReplaceScene(scene);
+}
+
+bool Director::tryReplaceScene(Scene* scene)
+{
+    std::lock_guard<std::recursive_mutex> lock(_sceneTransitionMutex);
+
+    if (!scene)
+    {
+        _lastSceneTransitionFailureReason = "scene is null";
+        return false;
+    }
 
     if (_runningScene == nullptr)
+        return tryRunWithScene(scene);
+
+    if (_sceneTransitionPhase == SceneTransitionPhase::Animating)
     {
-        runWithScene(scene);
-        return;
+        auto* transition = dynamic_cast<TransitionScene*>(_runningScene);
+        if (transition && scene == transition->getInScene() && _nextScene == nullptr)
+        {
+            if (_sceneTransitionValidator)
+            {
+                std::string reason;
+                if (!_sceneTransitionValidator(scene, &reason))
+                {
+                    rollbackActiveTransition(
+                        reason.empty() ? "transition commit rejected by validator" : std::move(reason));
+                    return false;
+                }
+            }
+
+            AX_SAFE_RELEASE_NULL(_sceneSwitchFinalTarget);
+            _sceneSwitchFinalTarget = scene;
+            AX_SAFE_RETAIN(_sceneSwitchFinalTarget);
+
+            const ssize_t index = _scenesStack.size() - 1;
+            if (index >= 0)
+                _scenesStack.replace(index, scene);
+
+            _nextScene          = scene;
+            _sceneSwitchKind    = SceneSwitchKind::FinishTransition;
+            _sceneTransitionPhase = SceneTransitionPhase::Animating;
+            return true;
+        }
+
+        _lastSceneTransitionFailureReason = "cannot switch to another scene while a transition is animating";
+        return false;
     }
 
-    if (scene == _nextScene)
-        return;
-
-    if (_nextScene)
+    if (_sceneTransitionPhase != SceneTransitionPhase::Idle)
     {
-        if (_nextScene->isRunning())
-        {
-            _nextScene->onExit();
-        }
-        if (_nextScene)
-        {
-            _nextScene->cleanup();
-        }
-        _nextScene = nullptr;
+        _lastSceneTransitionFailureReason = "another scene switch is already in progress";
+        return false;
     }
 
-    ssize_t index = _scenesStack.size() - 1;
+    if (scene == _runningScene || scene == _nextScene)
+    {
+        _lastSceneTransitionFailureReason = "target scene is already active or pending";
+        return false;
+    }
+
+    if (!beginSceneSwitch(SceneSwitchKind::Replace, _runningScene, scene))
+        return false;
+
+    const ssize_t index = _scenesStack.size() - 1;
+    if (index < 0)
+    {
+        rollbackSceneSwitch("scene stack is empty");
+        return false;
+    }
 
     _sendCleanupToScene = true;
 #if AX_ENABLE_GC_FOR_NATIVE_OBJECTS
@@ -587,14 +1179,36 @@ void Director::replaceScene(Scene* scene)
     _scenesStack.replace(index, scene);
 
     _nextScene = scene;
+    return true;
 }
 
 void Director::pushScene(Scene* scene)
 {
-    AXASSERT(scene, "the scene should not null");
+    (void)tryPushScene(scene);
+}
+
+bool Director::tryPushScene(Scene* scene)
+{
+    std::lock_guard<std::recursive_mutex> lock(_sceneTransitionMutex);
+
+    if (!scene)
+    {
+        _lastSceneTransitionFailureReason = "scene is null";
+        return false;
+    }
+
+    if (_sceneTransitionPhase != SceneTransitionPhase::Idle ||
+        (!_runningScene && scene == _nextScene))
+    {
+        _lastSceneTransitionFailureReason = "another scene switch is already in progress";
+        return false;
+    }
+
+    auto kind = _runningScene ? SceneSwitchKind::Push : SceneSwitchKind::Run;
+    if (!beginSceneSwitch(kind, _runningScene, scene))
+        return false;
 
     _sendCleanupToScene = false;
-
 #if AX_ENABLE_GC_FOR_NATIVE_OBJECTS
     auto sEngine = ScriptEngineManager::getInstance()->getScriptEngine();
     if (sEngine)
@@ -604,11 +1218,34 @@ void Director::pushScene(Scene* scene)
 #endif  // AX_ENABLE_GC_FOR_NATIVE_OBJECTS
     _scenesStack.pushBack(scene);
     _nextScene = scene;
+    return true;
 }
 
 void Director::popScene()
 {
-    AXASSERT(_runningScene != nullptr, "running scene should not null");
+    (void)tryPopScene();
+}
+
+bool Director::tryPopScene()
+{
+    std::lock_guard<std::recursive_mutex> lock(_sceneTransitionMutex);
+    if (!_runningScene || _sceneTransitionPhase != SceneTransitionPhase::Idle)
+    {
+        _lastSceneTransitionFailureReason = !_runningScene ? "no running scene"
+                                                          : "another scene switch is already in progress";
+        return false;
+    }
+
+    const ssize_t c = _scenesStack.size();
+    if (c <= 1)
+    {
+        end();
+        return true;
+    }
+
+    auto* target = _scenesStack.at(c - 2);
+    if (!beginSceneSwitch(SceneSwitchKind::Pop, _runningScene, target))
+        return false;
 
 #if AX_ENABLE_GC_FOR_NATIVE_OBJECTS
     auto sEngine = ScriptEngineManager::getInstance()->getScriptEngine();
@@ -618,39 +1255,52 @@ void Director::popScene()
     }
 #endif  // AX_ENABLE_GC_FOR_NATIVE_OBJECTS
     _scenesStack.popBack();
-    ssize_t c = _scenesStack.size();
-
-    if (c == 0)
-    {
-        end();
-    }
-    else
-    {
-        _sendCleanupToScene = true;
-        _nextScene          = _scenesStack.at(c - 1);
-    }
+    _sendCleanupToScene = true;
+    _nextScene          = target;
+    return true;
 }
 
 void Director::popToRootScene()
 {
-    popToSceneStackLevel(1);
+    (void)tryPopToRootScene();
+}
+
+bool Director::tryPopToRootScene()
+{
+    return tryPopToSceneStackLevel(1);
 }
 
 void Director::popToSceneStackLevel(int level)
 {
-    AXASSERT(_runningScene != nullptr, "A running Scene is needed");
+    (void)tryPopToSceneStackLevel(level);
+}
+
+bool Director::tryPopToSceneStackLevel(int level)
+{
+    std::lock_guard<std::recursive_mutex> lock(_sceneTransitionMutex);
+    if (!_runningScene || _sceneTransitionPhase != SceneTransitionPhase::Idle)
+    {
+        _lastSceneTransitionFailureReason = !_runningScene ? "no running scene"
+                                                          : "another scene switch is already in progress";
+        return false;
+    }
+
     ssize_t c = _scenesStack.size();
 
     // level 0? -> end
     if (level == 0)
     {
         end();
-        return;
+        return true;
     }
 
     // current level or lower -> nothing
     if (level >= c)
-        return;
+        return false;
+
+    auto* target = _scenesStack.at(level - 1);
+    if (!beginSceneSwitch(SceneSwitchKind::PopToLevel, _runningScene, target))
+        return false;
 
     auto firstOnStackScene = _scenesStack.back();
     if (firstOnStackScene == _runningScene)
@@ -677,6 +1327,12 @@ void Director::popToSceneStackLevel(int level)
         }
 
         current->cleanup();
+        if (auto* record = findSceneLifecycleRecord(current))
+        {
+            record->lifecycle    = SceneLifecycleState::Inactive;
+            record->timersPaused = true;
+            record->inputEnabled = false;
+        }
 #if AX_ENABLE_GC_FOR_NATIVE_OBJECTS
         auto sEngine = ScriptEngineManager::getInstance()->getScriptEngine();
         if (sEngine)
@@ -692,11 +1348,12 @@ void Director::popToSceneStackLevel(int level)
 
     // cleanup running scene
     _sendCleanupToScene = true;
+    return true;
 }
 
 Scene* Director::popPreviousSceneOut()
 {
-    if (_nextScene)
+    if (_sceneTransitionPhase != SceneTransitionPhase::Idle || _nextScene)
     {
         return nullptr;
     }
@@ -742,6 +1399,13 @@ void Director::restart()
 
 void Director::reset()
 {
+    {
+        std::lock_guard<std::recursive_mutex> lock(_sceneTransitionMutex);
+        clearSceneSwitchTransaction();
+        _sceneLifecycleTable.clear();
+        setInputDispatchEnabled(true);
+    }
+
 #if AX_ENABLE_GC_FOR_NATIVE_OBJECTS
     auto sEngine = ScriptEngineManager::getInstance()->getScriptEngine();
 #endif  // AX_ENABLE_GC_FOR_NATIVE_OBJECTS
@@ -915,47 +1579,20 @@ void Director::restartDirector()
 
 void Director::setNextScene()
 {
-    _eventDispatcher->dispatchEvent(_beforeSetNextScene);
+    std::lock_guard<std::recursive_mutex> lock(_sceneTransitionMutex);
 
-    auto outgoingScene = _runningScene;
-    _runningScene      = _nextScene;
-    _nextScene         = nullptr;
-
-    bool outgoingSceneIsTransition = dynamic_cast<TransitionScene*>(outgoingScene) != nullptr;
-
-    if (outgoingScene)
+    if (_sceneTransitionPhase == SceneTransitionPhase::Animating &&
+        _sceneSwitchKind == SceneSwitchKind::FinishTransition)
     {
-        bool incomingSceneIsTransition = dynamic_cast<TransitionScene*>(_runningScene) != nullptr;
-
-        // If it is not a transition, call onExit/cleanup
-        if (!incomingSceneIsTransition)
-        {
-            outgoingScene->onExitTransitionDidStart();
-            outgoingScene->onExit();
-
-            // issue #709. the root node (scene) should receive the cleanup message too
-            // otherwise it might be leaked.
-            if (_sendCleanupToScene)
-            {
-                outgoingScene->cleanup();
-            }
-        }
-
-        outgoingScene->release();
+        finishTransitionSceneSwitch();
+        return;
     }
 
-    if (_runningScene)
+    if (_sceneTransitionPhase == SceneTransitionPhase::Pending)
     {
-        _runningScene->retain();
-
-        if (!outgoingSceneIsTransition)
-        {
-            _runningScene->onEnter();
-            _runningScene->onEnterTransitionDidFinish();
-        }
+        finishPendingSceneSwitch();
+        return;
     }
-
-    _eventDispatcher->dispatchEvent(_afterSetNextScene);
 }
 
 void Director::pause()

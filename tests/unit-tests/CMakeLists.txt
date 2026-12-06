@@ -36,6 +36,7 @@ set(GAME_SOURCE
     Source/axmol/3d/TerrainTests.cpp
 
     Source/axmol/base/EventDispatcherTests.cpp
+    Source/axmol/base/DirectorTests.cpp
     Source/axmol/base/MapTests.cpp
     Source/axmol/base/UTF8Tests.cpp
     Source/axmol/base/UtilsTests.cpp
