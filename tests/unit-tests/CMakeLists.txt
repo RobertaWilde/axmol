@@ -37,6 +37,7 @@ set(GAME_SOURCE
 
     Source/axmol/base/EventDispatcherTests.cpp
     Source/axmol/base/MapTests.cpp
+    Source/axmol/base/MultiTouchDispatcherTests.cpp
     Source/axmol/base/UTF8Tests.cpp
     Source/axmol/base/UtilsTests.cpp
     Source/axmol/base/ValueTests.cpp

@@ -55,6 +55,7 @@ set(_AX_BASE_HEADER
   base/Director.h
   base/FocusEventListener.h
   base/UserDefault.h
+  base/MultiTouchDispatcher.h
   base/Config.h
   base/FPSImages.h
   base/ZipUtils.h
@@ -96,6 +97,7 @@ set(_AX_BASE_SRC
   base/EventDispatcher.cpp
   base/FocusEvent.cpp
   base/KeyboardEvent.cpp
+  base/MultiTouchDispatcher.cpp
   base/EventListener.cpp
   base/AccelerationEventListener.cpp
   base/ControllerEventListener.cpp
