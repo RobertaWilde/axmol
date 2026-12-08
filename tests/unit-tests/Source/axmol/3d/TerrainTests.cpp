@@ -8,6 +8,8 @@
 #include "axmol/platform/FileUtils.h"
 #include "axmol/platform/Image.h"
 #include "axmol/rhi/GraphicsCore.h"
+#include "axmol/rhi/Program.h"
+#include "axmol/rhi/SamplerRegistry.h"
 #include "axmol/scene/Camera.h"
 
 using namespace ax;
@@ -97,6 +99,101 @@ TEST_CASE("Terrain ray hit keeps local intersection and pointer world hit spaces
     const float distanceOnRay = (pointerWorldHit - worldRay.origin).dot(worldRay.direction);
     Vec3 closestOnRay         = worldRay.origin + worldRay.direction * distanceOnRay;
     checkVec3Near(pointerWorldHit, closestOnRay);
+
+    terrain->release();
+}
+
+TEST_CASE("Terrain grazing-angle sampling uses anisotropic mipmapped samplers")
+{
+    if (!rhi::GraphicsCore::device())
+    {
+        WARN("Terrain GPU resources require an active RHI driver; skipping this environment.");
+        return;
+    }
+
+    // 4x4 RGBA images are enough: mip generation must produce a full chain
+    // (base + 2 levels), which is what the grazing-angle fix relies on.
+    const std::string heightMap = writeTestImage("terrain-aniso-height.png", 4, 4, 128);
+    const std::string detailMap = writeTestImage("terrain-aniso-detail.png", 4, 4, 200);
+
+    Terrain::TerrainData data(heightMap, detailMap, Vec2(2.0f, 2.0f), 10.0f, 1.0f);
+    data._detailMapAmount = 1;
+    auto terrain          = Terrain::create(data, Terrain::CrackFixedType::SKIRT);
+    REQUIRE(terrain != nullptr);
+    terrain->retain();
+
+    auto* programState = terrain->getProgramState();
+    REQUIRE(programState != nullptr);
+    auto* program = programState->getProgram();
+    REQUIRE(program != nullptr);
+
+    auto* samplerRegistry = rhi::SamplerRegistry::getInstance();
+
+    // Every sampler the terrain fragment shader declares must be a built-in
+    // anisotropic preset with trilinear mip filtering. Deterministic LOD
+    // selection plus anisotropy is what keeps grazing-angle pixels stable
+    // while the camera rotates.
+    for (const auto& sampler : program->getActiveSamplerInfos())
+    {
+        REQUIRE_MESSAGE(sampler.presetIndex >= 0, "terrain samplers must resolve to built-in presets");
+
+        const auto& desc = samplerRegistry->getSamplerDesc(sampler.samplerId);
+        CHECK(desc.minFilter == rhi::SamplerFilter::MIN_ANISOTROPIC);
+        CHECK(desc.magFilter == rhi::SamplerFilter::MAG_LINEAR);
+        CHECK(desc.mipFilter == rhi::SamplerFilter::MIP_LINEAR);
+        CHECK(desc.anisotropy > 0);
+    }
+
+    // The detail texture must carry a generated mip chain; otherwise the
+    // anisotropic mip sampler would have nothing to filter at grazing angles.
+    auto* detailTexture = terrain->getDetailMap(0);
+    REQUIRE(detailTexture != nullptr);
+    CHECK(detailTexture->hasMipmaps());
+
+    // Sampler resolution must be frame-invariant: re-querying the same
+    // binding repeatedly has to return identical sampler ids, otherwise the
+    // filtered area would visibly change between frames during rotation.
+    const auto samplerCount = program->getActiveSamplerInfos().size();
+    for (int repeat = 0; repeat < 3; ++repeat)
+    {
+        size_t seen = 0;
+        for (const auto& sampler : program->getActiveSamplerInfos())
+        {
+            auto id = program->getTextureSampler(sampler.binding);
+            CHECK(id == sampler.samplerId);
+            ++seen;
+        }
+        CHECK(seen == samplerCount);
+    }
+
+    terrain->release();
+}
+
+TEST_CASE("Terrain light map generates mipmaps for anisotropic sampling")
+{
+    if (!rhi::GraphicsCore::device())
+    {
+        WARN("Terrain GPU resources require an active RHI driver; skipping this environment.");
+        return;
+    }
+
+    const std::string heightMap = writeTestImage("terrain-light-height.png", 4, 4, 128);
+    const std::string detailMap = writeTestImage("terrain-light-detail.png", 4, 4, 200);
+    const std::string lightMap  = writeTestImage("terrain-light-map.png", 4, 4, 220);
+
+    Terrain::TerrainData data(heightMap, detailMap, Vec2(2.0f, 2.0f), 10.0f, 1.0f);
+    data._detailMapAmount = 1;
+    auto terrain          = Terrain::create(data, Terrain::CrackFixedType::SKIRT);
+    REQUIRE(terrain != nullptr);
+    terrain->retain();
+
+    terrain->setLightMap(lightMap);
+
+    // setLightMap must request GPU-generated mipmaps so AnisoClamp cannot
+    // sample an incomplete mip chain at grazing view angles.
+    auto* lightMapTexture = terrain->getLightMap();
+    REQUIRE(lightMapTexture != nullptr);
+    CHECK(lightMapTexture->hasMipmaps());
 
     terrain->release();
 }

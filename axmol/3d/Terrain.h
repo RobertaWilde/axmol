@@ -336,6 +336,13 @@ private:
 public:
     /** set light map texture */
     void setLightMap(std::string_view fileName);
+    /** get light map texture */
+    Texture2D* getLightMap() const { return _lightMap; }
+    /** get detail layer texture, index in [0, 3) */
+    Texture2D* getDetailMap(int index) const
+    {
+        return (index >= 0 && index < _maxDetailMapValue) ? _detailMapTextures[index] : nullptr;
+    }
 
     /**
      set directional light for the terrain

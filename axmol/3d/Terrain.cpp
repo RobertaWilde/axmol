@@ -113,7 +113,10 @@ void ax::Terrain::setLightMap(std::string_view fileName)
     auto image = new Image();
     image->initWithImageFile(fileName);
     _lightMap = new Texture2D();
-    _lightMap->initWithImage(image);
+    // Generate mipmaps so grazing-angle sampling (AnisoClamp in terrain_fs)
+    // never falls back to the unfiltered base level and aliases.
+    _lightMap->initWithImage(image, PixelFormat::NONE, true);
+    image->release();
 
     Texture2D::TexParams tRepeatParams{};
     tRepeatParams.sAddressMode = rhi::SamplerAddressMode::REPEAT;

@@ -25,19 +25,19 @@ float4 main(PS_IN input) : SV_Target0
     }
     else
     {
-        lightColor = u_lightMap.Sample(LinearClamp, input.v_texCoord);
+        lightColor = u_lightMap.Sample(AnisoClamp, input.v_texCoord);
     }
     float lightFactor = dot(-u_lightDir.xyz, input.v_normal);
     if (u_has_alpha <= 0)
     {
-        return u_details[0].Sample(LinearWrap, input.v_texCoord) * lightColor * lightFactor;
+        return u_details[0].Sample(AnisoWrap, input.v_texCoord) * lightColor * lightFactor;
     }
     else
     {
-        float4 blendFactor = u_alphaMap.Sample(LinearClamp, input.v_texCoord);
-        float4 color = u_details[0].Sample(LinearWrap, input.v_texCoord * vfloat_at(u_detailSize, 0)) * blendFactor.r +
-        u_details[1].Sample(LinearWrap, input.v_texCoord * vfloat_at(u_detailSize, 1)) * blendFactor.g + u_details[2].Sample(LinearWrap, input.v_texCoord * vfloat_at(u_detailSize, 2)) * blendFactor.b
-            + u_details[3].Sample(LinearWrap, input.v_texCoord * vfloat_at(u_detailSize, 3)) * (1.0 - blendFactor.a);
+        float4 blendFactor = u_alphaMap.Sample(AnisoClamp, input.v_texCoord);
+        float4 color = u_details[0].Sample(AnisoWrap, input.v_texCoord * vfloat_at(u_detailSize, 0)) * blendFactor.r +
+        u_details[1].Sample(AnisoWrap, input.v_texCoord * vfloat_at(u_detailSize, 1)) * blendFactor.g + u_details[2].Sample(AnisoWrap, input.v_texCoord * vfloat_at(u_detailSize, 2)) * blendFactor.b
+            + u_details[3].Sample(AnisoWrap, input.v_texCoord * vfloat_at(u_detailSize, 3)) * (1.0 - blendFactor.a);
         return float4(color.rgb * lightColor.rgb * lightFactor, 1.0);
     }
 }
