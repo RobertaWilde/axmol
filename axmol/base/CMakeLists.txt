@@ -77,6 +77,7 @@ set(_AX_BASE_HEADER
   base/InputSystem.h
   base/JsonWriter.h
   base/JobSystem.h
+  base/LoadingCompletionTracker.h
 )
 
 set(_AX_BASE_SRC

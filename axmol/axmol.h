@@ -25,6 +25,7 @@ SPDX-License-Identifier: MIT
 #include "axmol/base/Environment.h"
 #include "axmol/base/Logging.h"
 #include "axmol/base/Data.h"
+#include "axmol/base/LoadingCompletionTracker.h"
 #include "axmol/base/Director.h"
 #include "axmol/base/InputDelegate.h"
 #include "axmol/base/InputSystem.h"
