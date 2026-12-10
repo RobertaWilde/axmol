@@ -15,6 +15,7 @@ SPDX-License-Identifier: MIT
 #include "axmol/base/Director.h"
 
 // standard includes
+#include <cstdint>
 #include <string>
 
 #include "axmol/2d/SpriteFrameCache.h"
@@ -44,6 +45,7 @@ SPDX-License-Identifier: MIT
 #include "axmol/base/InputSystem.h"
 #include "axmol/base/CustomEvent.h"
 #include "axmol/base/Logging.h"
+#include "axmol/base/CrashEvidence.h"
 #include "axmol/base/AutoreleasePool.h"
 #include "axmol/base/Environment.h"
 #include "axmol/base/ObjectFactory.h"
@@ -82,6 +84,28 @@ std::string_view Director::EVENT_RESET           = "director_reset"sv;
 std::string_view Director::EVENT_DISPOSING       = "director_disposing"sv;
 std::string_view Director::EVENT_BEFORE_GFX_DROP = "director_before_gfx_drop"sv;
 std::string_view Director::EVENT_AFTER_GFX_DROP  = "director_after_gfx_drop"sv;
+
+static std::string crashEvidenceSceneName(Scene* scene)
+{
+    if (scene == nullptr)
+        return "null-scene";
+
+    if (auto* transition = dynamic_cast<TransitionScene*>(scene); transition != nullptr)
+    {
+        if (Scene* incomingScene = transition->getInScene(); incomingScene != nullptr)
+        {
+            const std::string_view incomingName = incomingScene->getName();
+            if (!incomingName.empty())
+                return std::string(incomingName);
+        }
+    }
+
+    const std::string_view sceneName = scene->getName();
+    if (!sceneName.empty())
+        return std::string(sceneName);
+
+    return "scene-" + std::to_string(reinterpret_cast<std::uintptr_t>(scene));
+}
 
 // clang-format off
 static constexpr std::string_view kWindowPlatformNameMap[] = {
@@ -184,6 +208,20 @@ bool Director::init()
 
     _eventDispatcher->addEventListenerWithFixedPriority(_rendererRecreatedListener, -2);
 #endif
+
+    std::string crashEvidencePath = FileUtils::getInstance()->getWritablePath();
+    if (!crashEvidencePath.empty() && crashEvidencePath.back() != '/' &&
+        crashEvidencePath.back() != '\\')
+    {
+        crashEvidencePath.push_back('/');
+    }
+    crashEvidencePath += "crash-evidence.axce";
+
+    CrashEvidenceConfig crashEvidenceConfig;
+    crashEvidenceConfig.path = std::move(crashEvidencePath);
+    crashEvidenceConfig.fsyncEachRecord = false;
+    CrashTracer::instance().start(crashEvidenceConfig);
+    CrashTracer::instance().setStage(CrashStage::EngineInit, {}, "director-init");
 
     return true;
 }
@@ -560,6 +598,9 @@ void Director::replaceScene(Scene* scene)
     if (scene == _nextScene)
         return;
 
+    CrashTracer::instance().setScene(crashEvidenceSceneName(scene), "replace-requested",
+                                     CrashStage::SceneRequest);
+
     if (_nextScene)
     {
         if (_nextScene->isRunning())
@@ -593,6 +634,9 @@ void Director::pushScene(Scene* scene)
 {
     AXASSERT(scene, "the scene should not null");
 
+    CrashTracer::instance().setScene(crashEvidenceSceneName(scene), "push-scene",
+                                     CrashStage::SceneRequest);
+
     _sendCleanupToScene = false;
 
 #if AX_ENABLE_GC_FOR_NATIVE_OBJECTS
@@ -609,6 +653,8 @@ void Director::pushScene(Scene* scene)
 void Director::popScene()
 {
     AXASSERT(_runningScene != nullptr, "running scene should not null");
+    CrashTracer::instance().setStage(CrashStage::SceneExit, crashEvidenceSceneName(_runningScene),
+                                     "pop-scene");
 
 #if AX_ENABLE_GC_FOR_NATIVE_OBJECTS
     auto sEngine = ScriptEngineManager::getInstance()->getScriptEngine();
@@ -628,6 +674,8 @@ void Director::popScene()
     {
         _sendCleanupToScene = true;
         _nextScene          = _scenesStack.at(c - 1);
+        CrashTracer::instance().setScene(crashEvidenceSceneName(_nextScene), "pop-scene-restore",
+                                         CrashStage::SceneRequest);
     }
 }
 
@@ -732,6 +780,7 @@ void Director::end()
     auto app = Application::getInstance();
     if (app)
         app->applicationWillQuit();
+    CrashTracer::instance().setStage(CrashStage::Shutdown, {}, "Director::end");
     _cleanupDirectorInNextLoop = true;
 }
 
@@ -923,6 +972,11 @@ void Director::setNextScene()
 
     bool outgoingSceneIsTransition = dynamic_cast<TransitionScene*>(outgoingScene) != nullptr;
 
+    CrashTracer::instance().setScene(crashEvidenceSceneName(_runningScene), "set-next-scene-begin",
+                                     CrashStage::SceneRequest);
+    CrashTracer::instance().setStage(CrashStage::SceneExit, crashEvidenceSceneName(outgoingScene),
+                                     "outgoing-scene-before-exit");
+
     if (outgoingScene)
     {
         bool incomingSceneIsTransition = dynamic_cast<TransitionScene*>(_runningScene) != nullptr;
@@ -954,6 +1008,12 @@ void Director::setNextScene()
             _runningScene->onEnterTransitionDidFinish();
         }
     }
+
+    CrashTracer::instance().setScene(
+        crashEvidenceSceneName(_runningScene),
+        outgoingSceneIsTransition ? "transition-scene-running" : "scene-entered",
+        CrashStage::SceneEnter);
+    CrashTracer::instance().setStage(CrashStage::SceneEnter, {}, "scene-on-enter-complete");
 
     _eventDispatcher->dispatchEvent(_afterSetNextScene);
 }

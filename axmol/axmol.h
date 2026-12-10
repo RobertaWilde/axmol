@@ -23,6 +23,7 @@ SPDX-License-Identifier: MIT
 // base
 #include "axmol/base/AutoreleasePool.h"
 #include "axmol/base/Environment.h"
+#include "axmol/base/CrashEvidence.h"
 #include "axmol/base/Logging.h"
 #include "axmol/base/Data.h"
 #include "axmol/base/Director.h"

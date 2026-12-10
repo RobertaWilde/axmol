@@ -27,6 +27,7 @@ SPDX-License-Identifier: MIT
 #include "axmol/base/NinePatchImageParser.h"
 #include "axmol/rhi/GraphicsCore.h"
 #include "axmol/base/Profiling.h"
+#include "axmol/base/CrashEvidence.h"
 
 using namespace std;
 
@@ -472,6 +473,8 @@ Texture2D* TextureCache::addImage(std::string_view path, PixelFormat renderForma
         {
             image = new Image();
 
+            CrashTracer::instance().setStage(CrashStage::ResourceDecode, fullpath,
+                                             "image-file-decode-start");
             bool bRet = image->initWithImageFile(fullpath);
             AX_BREAK_IF(!bRet);
 
@@ -517,10 +520,14 @@ Texture2D* TextureCache::addImage(std::string_view path, PixelFormat renderForma
 
                 // parse 9-patch info
                 this->parseNinePatchImage(image, texture, path);
+                CrashTracer::instance().setStage(CrashStage::ResourceReady, fullpath,
+                                                 "texture-upload-ready");
             }
             else
             {
                 AXLOGW("Couldn't create texture for file:{} in TextureCache", path);
+                CrashTracer::instance().setStage(CrashStage::ResourceDecode, fullpath,
+                                                 "texture-create-failed");
                 AX_SAFE_RELEASE(texture);
                 texture = nullptr;
             }

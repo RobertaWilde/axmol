@@ -56,6 +56,7 @@ set(_AX_BASE_HEADER
   base/FocusEventListener.h
   base/UserDefault.h
   base/Config.h
+  base/CrashEvidence.h
   base/FPSImages.h
   base/ZipUtils.h
   base/Map.h
@@ -82,6 +83,7 @@ set(_AX_BASE_HEADER
 set(_AX_BASE_SRC
   base/JobSystem.cpp
   base/AutoreleasePool.cpp
+  base/CrashEvidence.cpp
   base/Environment.cpp
   base/Logging.cpp
   base/Controller.cpp
