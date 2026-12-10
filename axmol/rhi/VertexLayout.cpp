@@ -10,6 +10,7 @@
 #include "axmol/rhi/VertexLayout.h"
 #include "axmol/base/Macros.h"
 #include "axmol/base/Logging.h"
+#include "axmol/rhi/GpuResourceMonitor.h"
 #include <assert.h>
 #include <algorithm>
 #include <string.h>
@@ -18,6 +19,21 @@
 
 namespace ax::rhi
 {
+
+VertexLayout::VertexLayout()
+{
+    GpuResourceMonitor::instance().track(this, GpuResourceKind::VertexLayout);
+}
+
+VertexLayout::VertexLayout(VertexLayoutDesc&& desc) noexcept : _desc(std::move(desc))
+{
+    GpuResourceMonitor::instance().track(this, GpuResourceKind::VertexLayout);
+}
+
+VertexLayout::~VertexLayout()
+{
+    GpuResourceMonitor::instance().untrack(this);
+}
 
 static constexpr size_t s_vertexFormatSizeMap[] = {
     16,  // FLOAT4

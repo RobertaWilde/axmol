@@ -45,6 +45,7 @@ public:
 protected:
     void setProgram(Program* program);
 
+    ComputePipeline();
     virtual ~ComputePipeline();
 
 private:

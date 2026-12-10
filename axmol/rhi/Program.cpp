@@ -12,6 +12,7 @@
 #include "axmol/rhi/axslc-spec.h"
 #include "axmol/rhi/GraphicsCore.h"
 #include "axmol/rhi/ShaderModule.h"
+#include "axmol/rhi/GpuResourceMonitor.h"
 #include "axmol/tlx/hash.hpp"
 #include "axmol/tlx/utility.hpp"
 #include "yasio/ibstream.hpp"
@@ -57,6 +58,8 @@ Program::Program(Data& vsData, Data& fsData)
     parseStageReflection(ShaderStage::FRAGMENT, &context);
 
     resolveBuiltinUniforms();
+
+    GpuResourceMonitor::instance().track(this, GpuResourceKind::Program);
 }
 
 Program::Program(Data& csData)
@@ -68,10 +71,13 @@ Program::Program(Data& csData)
     parseStageReflection(ShaderStage::COMPUTE, &context);
 
     resolveBuiltinUniforms();
+
+    GpuResourceMonitor::instance().track(this, GpuResourceKind::Program);
 }
 
 Program::~Program()
 {
+    GpuResourceMonitor::instance().untrack(this);
     AX_SAFE_RELEASE(_vsModule);
     AX_SAFE_RELEASE(_fsModule);
     AX_SAFE_RELEASE(_csModule);

@@ -371,6 +371,14 @@ public:
      */
     void purgeCachedData();
 
+    /**
+     * @brief Reclaims cache entries whose reference count is owned only by the cache.
+     *
+     * Scene nodes, labels, and render targets retain their resources while they are
+     * visible or queued, so this pass cannot release a resource still in use.
+     */
+    void reclaimUnusedGpuResources();
+
     /** Sets the default values based on the Environment info. */
     void setDefaultValues();
 
@@ -577,7 +585,10 @@ protected:
     void createStatsLabel();
     void calculateMPF();
     void getFPSImageData(unsigned char** datapointer, ssize_t* length);
+    void updateGpuStatsLabel();
 #endif
+
+    void updateGpuResourceMonitor(float deltaTime);
 
     /** Shows VR mode active indicator when a VR scene compositor is active. */
     void showVRModeIndicator();
@@ -643,6 +654,7 @@ protected:
     LabelAtlas* _drawnBatchesLabel  = nullptr;
     LabelAtlas* _drawnVerticesLabel = nullptr;
     Label* _VRModeLabel             = nullptr;
+    Label* _gpuStatsLabel           = nullptr;
 
     /** Whether or not the Director is paused */
     bool _paused = false;

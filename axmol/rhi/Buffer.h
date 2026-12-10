@@ -25,6 +25,7 @@
 #pragma once
 
 #include "axmol/rhi/RHITypes.h"
+#include "axmol/rhi/GpuResourceMonitor.h"
 #include "axmol/base/Object.h"
 
 namespace ax
@@ -100,7 +101,7 @@ public:
 
     uint64_t getLastFenceValue() const { return _lastFenceValue; }
 
-    virtual ~Buffer() = default;
+    virtual ~Buffer() { GpuResourceMonitor::instance().untrack(this); }
 
 protected:
     void setLastFenceValue(uint64_t value) { _lastFenceValue = value; }
@@ -113,8 +114,10 @@ protected:
      * @param stride Specifies the logical storage element stride in bytes (0 when unspecified).
      */
     Buffer(size_t size, BufferType type, BufferUsage usage, uint32_t stride = 0)
-        : _usage(usage), _type(type), _size(size), _capacity(size), _stride(stride)
-    {}
+        : _usage(usage), _type(type), _capacity(size), _size(size), _stride(stride)
+    {
+        GpuResourceMonitor::instance().track(this, classifyBuffer(_type), _capacity);
+    }
 
     BufferUsage _usage = BufferUsage::DYNAMIC;  ///< Buffer usage.
     BufferType _type   = BufferType::VERTEX;    ///< Buffer type.

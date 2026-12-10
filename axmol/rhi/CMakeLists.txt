@@ -6,6 +6,7 @@ set(_AX_RHI_HEADER
   rhi/GraphicsContext.h
   rhi/DepthStencilState.h
   rhi/GraphicsDevice.h
+  rhi/GpuResourceMonitor.h
   rhi/PixelBufferDesc.h
   rhi/RHIUtils.h
   rhi/Program.h
@@ -30,6 +31,8 @@ set(_AX_RHI_SRC
   rhi/ComputePipeline.cpp
   rhi/DepthStencilState.cpp
   rhi/GraphicsDevice.cpp
+  rhi/GraphicsPipeline.cpp
+  rhi/GpuResourceMonitor.cpp
   rhi/ShaderModule.cpp
   rhi/Texture.cpp
   rhi/RHIUtils.cpp

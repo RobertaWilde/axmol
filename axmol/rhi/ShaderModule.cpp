@@ -10,6 +10,7 @@
 #include "axmol/rhi/GraphicsCore.h"
 #include "axmol/base/Logging.h"
 #include "axmol/rhi/axslc-spec.h"
+#include "axmol/rhi/GpuResourceMonitor.h"
 #include "yasio/ibstream.hpp"
 
 namespace ax::rhi
@@ -39,9 +40,13 @@ ShaderModule::ShaderModule(ShaderStage stage, Data& data) : _stage(stage)
 {
     _chunkData = std::move(data);
     parseShaderCode();
+    GpuResourceMonitor::instance().track(this, GpuResourceKind::ShaderModule);
 }
 
-ShaderModule::~ShaderModule() {}
+ShaderModule::~ShaderModule()
+{
+    GpuResourceMonitor::instance().untrack(this);
+}
 
 void ShaderModule::parseShaderCode(void)
 {

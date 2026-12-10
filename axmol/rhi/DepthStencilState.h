@@ -64,7 +64,7 @@ protected:
     /**
      * @param descriptor Specifies depth and stencil descriptor.
      */
-    DepthStencilState() = default;
+    DepthStencilState();
     virtual ~DepthStencilState();
 
     DepthStencilDesc _dsDesc{};             ///< depth and stencil descriptor.

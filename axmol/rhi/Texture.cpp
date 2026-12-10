@@ -9,12 +9,16 @@
 
 #include "axmol/rhi/Texture.h"
 #include "axmol/rhi/RHIUtils.h"
+#include "axmol/rhi/GpuResourceMonitor.h"
 #include "axmol/tlx/byte_buffer.hpp"
 #include <assert.h>
 namespace ax::rhi
 {
 
-Texture::~Texture() {}
+Texture::~Texture()
+{
+    GpuResourceMonitor::instance().untrack(this);
+}
 
 void Texture::updateTextureDesc(const TextureDesc& desc)
 {
@@ -25,6 +29,10 @@ void Texture::updateTextureDesc(const TextureDesc& desc)
         _bitsPerPixel = (uint8_t)(8 * 4);
 
     _overrideMipLevels = desc.mipLevels;
+
+    const GpuResourceKind kind    = classifyTexture(_desc);
+    const uint64_t estimatedBytes = estimateTextureBytes(_desc);
+    GpuResourceMonitor::instance().track(this, kind, estimatedBytes);
 }
 
 void Texture::invalidate() {}

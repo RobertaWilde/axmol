@@ -11,6 +11,7 @@ SPDX-License-Identifier: MIT
 
 #include "axmol/base/Object.h"
 #include "axmol/rhi/Texture.h"
+#include "axmol/rhi/GpuResourceMonitor.h"
 #include "axmol/tlx/inlined_vector.hpp"
 #include <assert.h>
 
@@ -41,7 +42,10 @@ public:
     };
     using ColorAttachment = tlx::inlined_vector<RenderBuffer, INITIAL_COLOR_CAPACITY>;
 
-    RenderTarget(bool defaultRenderTarget) : _defaultRenderTarget(defaultRenderTarget) {}
+    RenderTarget(bool defaultRenderTarget) : _defaultRenderTarget(defaultRenderTarget)
+    {
+        GpuResourceMonitor::instance().track(this, GpuResourceKind::RenderTarget);
+    }
     virtual ~RenderTarget();
 
     bool isDefaultRenderTarget() const { return _defaultRenderTarget; }

@@ -66,6 +66,13 @@ public:
      */
     static void purgeCachedData();
 
+    /** Removes font atlases that are only owned by the cache.
+     *
+     * Labels retain an atlas while they use it, so reference-count filtering keeps
+     * visible text resources intact.
+     */
+    static void removeUnusedAtlases();
+
     /** Release current FNT texture and reload it.
      CAUTION : All component use this font texture should be reset font name, though the file name is same!
                otherwise, it will cause program crash!

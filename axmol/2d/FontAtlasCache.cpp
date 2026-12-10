@@ -19,6 +19,8 @@
 #include "axmol/platform/FileUtils.h"
 #include "axmol/tlx/format.hpp"
 
+#include <vector>
+
 namespace ax
 {
 
@@ -33,6 +35,21 @@ void FontAtlasCache::purgeCachedData()
         atlas->release();
     }
     _atlasMap.clear();
+}
+
+void FontAtlasCache::removeUnusedAtlases()
+{
+    std::vector<FontAtlas*> unusedAtlases;
+    unusedAtlases.reserve(_atlasMap.size());
+
+    for (auto& [_, atlas] : _atlasMap)
+    {
+        if (atlas != nullptr && atlas->getReferenceCount() == 1)
+            unusedAtlases.push_back(atlas);
+    }
+
+    for (FontAtlas* atlas : unusedAtlases)
+        releaseFontAtlas(atlas);
 }
 
 void FontAtlasCache::preloadFontAtlas(std::string_view fontatlasFile)

@@ -9,6 +9,7 @@
 
 #include "axmol/rhi/DepthStencilState.h"
 #include "axmol/rhi/RenderTarget.h"
+#include "axmol/rhi/GpuResourceMonitor.h"
 
 namespace ax::rhi
 {
@@ -20,7 +21,15 @@ bool StencilDesc::operator==(const StencilDesc& rhs) const
             readMask == rhs.readMask && writeMask == rhs.writeMask);
 }
 
-DepthStencilState::~DepthStencilState() {}
+DepthStencilState::DepthStencilState()
+{
+    GpuResourceMonitor::instance().track(this, GpuResourceKind::DepthStencilState);
+}
+
+DepthStencilState::~DepthStencilState()
+{
+    GpuResourceMonitor::instance().untrack(this);
+}
 
 void DepthStencilState::update(const DepthStencilDesc& dsDesc)
 {

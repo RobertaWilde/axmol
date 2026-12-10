@@ -7,11 +7,15 @@ https://axmol.dev/
 SPDX-License-Identifier: MIT
 ****************************************************************************/
 #include "axmol/rhi/RenderTarget.h"
+#include "axmol/rhi/GpuResourceMonitor.h"
 
 namespace ax::rhi
 {
 
-RenderTarget::~RenderTarget() {}
+RenderTarget::~RenderTarget()
+{
+    GpuResourceMonitor::instance().untrack(this);
+}
 
 void RenderTarget::dispose()
 {

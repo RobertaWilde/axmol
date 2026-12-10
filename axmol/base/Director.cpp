@@ -16,6 +16,7 @@ SPDX-License-Identifier: MIT
 
 // standard includes
 #include <string>
+#include <vector>
 
 #include "axmol/2d/SpriteFrameCache.h"
 #include "axmol/platform/FileUtils.h"
@@ -59,6 +60,7 @@ SPDX-License-Identifier: MIT
 
 #include "axmol/rhi/SamplerRegistry.h"
 #include "axmol/rhi/GraphicsCore.h"
+#include "axmol/rhi/GpuResourceMonitor.h"
 #include "axmol/renderer/VertexLayoutManager.h"
 
 #if defined(AX_ENABLE_3D)
@@ -452,6 +454,90 @@ void Director::purgeCachedData()
     FileUtils::getInstance()->purgeCachedEntries();
 }
 
+void Director::reclaimUnusedGpuResources()
+{
+    FontAtlasCache::removeUnusedAtlases();
+    SpriteFrameCache::getInstance()->removeUnusedSpriteFrames();
+    SpriteFrameCache::getInstance()->removeUnusedSpriteSheets();
+
+    if (_textureCache != nullptr)
+        _textureCache->removeUnusedTextures();
+}
+
+void Director::updateGpuResourceMonitor(float deltaTime)
+{
+    static float warmupSeconds   = 0.0f;
+    static float sampleSeconds   = 0.0f;
+    static float reclaimSeconds  = 0.0f;
+    static bool baselineCaptured = false;
+
+    static const float reclaimInterval =
+        Environment::getInstance()->getValue("axmol.gpu_resource_reclaim_interval", Value(60.0f)).asFloat();
+
+    auto& monitor = rhi::GpuResourceMonitor::instance();
+
+    if (!baselineCaptured)
+    {
+        warmupSeconds += deltaTime;
+        if (warmupSeconds < 2.0f)
+            return;
+
+        monitor.markBaseline();
+        baselineCaptured    = true;
+        const auto baseline = monitor.snapshot();
+        AXLOGI("[gpu-resource] baseline captured: {} objects, {} bytes", baseline.totalCount, baseline.totalBytes);
+        return;
+    }
+
+    sampleSeconds += deltaTime;
+    if (sampleSeconds >= 1.0f)
+    {
+        sampleSeconds = 0.0f;
+        std::vector<std::string> issues;
+        if (!monitor.validate(&issues))
+        {
+            for (const auto& issue : issues)
+                AXLOGE("[gpu-resource] ledger invariant violation: {}", issue);
+        }
+    }
+
+    if (reclaimInterval <= 0.0f)
+        return;
+
+    reclaimSeconds += deltaTime;
+    if (reclaimSeconds < reclaimInterval)
+        return;
+    reclaimSeconds = 0.0f;
+
+    const auto before          = monitor.snapshot();
+    uint64_t beforeGrowthBytes = 0;
+    uint64_t beforeGrowthCount = 0;
+    const auto beforeKind      = before.dominantGrowth(beforeGrowthBytes, beforeGrowthCount);
+
+    reclaimUnusedGpuResources();
+
+    const auto after = monitor.snapshot();
+    if (after.atBaseline(1024ULL * 1024ULL, 0))
+    {
+        AXLOGI(
+            "[gpu-resource] long-run reconciliation returned to baseline: {} objects, {} bytes; "
+            "pre-reclaim growth category={}, delta={} bytes",
+            after.totalCount, after.totalBytes, rhi::toString(beforeKind), beforeGrowthBytes);
+    }
+    else
+    {
+        uint64_t growthBytes  = 0;
+        uint64_t growthCount  = 0;
+        const auto growthKind = after.dominantGrowth(growthBytes, growthCount);
+        AXLOGW(
+            "[gpu-resource] retained growth after cache reconciliation: category={}, delta={} bytes, "
+            "{} objects; live resources are still referenced or owned by application state",
+            rhi::toString(growthKind), growthBytes, growthCount);
+        AXLOGI("{}", after.formatReport());
+        AXLOGI("{}", monitor.formatActiveRecords(24));
+    }
+}
+
 float Director::getZEye() const
 {
     return (_canvasSizeInPoints.height / 1.154700538379252f);  //(2 * tanf(M_PI/6))
@@ -813,6 +899,7 @@ void Director::reset()
     AX_SAFE_RELEASE_NULL(_drawnBatchesLabel);
     AX_SAFE_RELEASE_NULL(_drawnVerticesLabel);
     AX_SAFE_RELEASE_NULL(_VRModeLabel);
+    AX_SAFE_RELEASE_NULL(_gpuStatsLabel);
     _isStatusLabelUpdated = true;
 
     // purge bitmap cache
@@ -944,6 +1031,8 @@ void Director::setNextScene()
         outgoingScene->release();
     }
 
+    reclaimUnusedGpuResources();
+
     if (_runningScene)
     {
         _runningScene->retain();
@@ -1028,6 +1117,7 @@ void Director::showStats()
             _FPSLabel->setString(msg);
             _accumDt = 0;
             _frames  = 0;
+            updateGpuStatsLabel();
         }
 
         auto* overlayCamera = getOverlayCamera();
@@ -1059,8 +1149,30 @@ void Director::showStats()
             _drawnVerticesLabel->visit(overlayState, identity, 0);
             _drawnBatchesLabel->visit(overlayState, identity, 0);
             _FPSLabel->visit(overlayState, identity, 0);
+            if (_gpuStatsLabel != nullptr)
+                _gpuStatsLabel->visit(overlayState, identity, 0);
         }
     }
+}
+
+void Director::updateGpuStatsLabel()
+{
+    const auto snapshot = rhi::GpuResourceMonitor::instance().snapshot();
+    if (_gpuStatsLabel == nullptr)
+    {
+        _gpuStatsLabel = Label::createWithSystemFont("", "Arial", 14);
+        if (_gpuStatsLabel == nullptr)
+            return;
+        _gpuStatsLabel->retain();
+        _gpuStatsLabel->setAnchorPoint(Vec2(0.0f, 1.0f));
+        _gpuStatsLabel->enableOutline(Color32(0, 0, 0, 255), 2);
+        _gpuStatsLabel->setOpacity(235);
+    }
+
+    _gpuStatsLabel->setString(snapshot.formatHud());
+
+    const Rect safeArea = getSafeAreaRect();
+    _gpuStatsLabel->setPosition(Vec2(safeArea.origin.x + 10.0f, safeArea.origin.y + safeArea.size.height - 10.0f));
 }
 
 void Director::showVRModeIndicator()
@@ -1506,6 +1618,8 @@ void Director::renderFrame()
     }
 
     _poolManager->getCurrentPool()->clear();
+
+    updateGpuResourceMonitor(_deltaTime);
 
     AX_PROFILER_FRAME_MARK;
 }

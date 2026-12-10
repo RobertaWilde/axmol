@@ -43,7 +43,8 @@ class RenderTarget;
 class GraphicsPipeline : public ax::Object
 {
 protected:
-    virtual ~GraphicsPipeline() = default;
+    GraphicsPipeline();
+    virtual ~GraphicsPipeline();
 };
 // end of _rhi group
 /// @}

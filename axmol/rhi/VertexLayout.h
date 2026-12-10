@@ -126,13 +126,13 @@ class AX_DLL VertexLayout : public Object
     friend class ::ax::VertexLayoutManager;
 
 protected:
-    VertexLayout() = default;
-    explicit VertexLayout(VertexLayoutDesc&& desc) noexcept : _desc(std::move(desc)) {}
+    VertexLayout();
+    explicit VertexLayout(VertexLayoutDesc&& desc) noexcept;
     VertexLayout(const VertexLayout& rhs) = delete;
     void setBuiltinId(int id) { _builtinId = id; }
 
 public:
-    virtual ~VertexLayout() = default;
+    virtual ~VertexLayout();
 
     const VertexLayoutDesc& getDesc() const { return _desc; }
 
