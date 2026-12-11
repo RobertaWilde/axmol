@@ -140,6 +140,7 @@ SPDX-License-Identifier: MIT
 #include "axmol/renderer/Texture2D.h"
 #include "axmol/renderer/TextureCube.h"
 #include "axmol/renderer/TextureCache.h"
+#include "axmol/renderer/TextureStreamingManager.h"
 #include "axmol/renderer/TrianglesCommand.h"
 #include "axmol/renderer/Shaders.h"
 

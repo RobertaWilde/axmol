@@ -16,6 +16,7 @@ set(_AX_RENDERER_HEADER
   renderer/RenderTexture.h
   renderer/TextureAtlas.h
   renderer/TextureCache.h
+  renderer/TextureStreamingManager.h
   renderer/TextureCube.h
   renderer/TrianglesCommand.h
   renderer/ProgramManager.h

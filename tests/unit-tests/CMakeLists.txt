@@ -52,6 +52,7 @@ set(GAME_SOURCE
 
     Source/axmol/platform/FileUtilsTests.cpp
 
+    Source/axmol/renderer/TextureStreamingManagerTests.cpp
     Source/axmol/rhi/RHIUtilsTests.cpp
 
     Source/axmol/ui/UIHelperTests.cpp
